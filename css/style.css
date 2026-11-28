@@ -739,3 +739,27 @@ body.busy, body.busy * { cursor: progress !important; }
 .pv-names { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: .5rem .75rem; }
 .pv-names label { display: flex; flex-direction: column; gap: .2rem; font-size: 12px; color: var(--muted); font-weight: 500; }
 .pv-names input { min-width: 0; padding: .35rem .5rem; }
+
+/* ---------- janela de edição de gráfico: compacta e sem rolagem lateral ---------- */
+.modal.modal-edit { width: min(780px, 96vw); }
+.modal-edit .modal-body { overflow-x: hidden; gap: .85rem; padding: 1rem 1.25rem; }
+.modal-edit .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem .9rem; }
+.modal-edit .form-grid > *, .modal-edit .field { min-width: 0; }
+.modal-edit .field select, .modal-edit .field input:not([type=checkbox]):not([type=radio]), .modal-edit .field textarea { width: 100%; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.modal-edit .type-picker { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: .35rem; }
+.modal-edit .type-opt { flex-direction: row; justify-content: flex-start; gap: .45rem; padding: .4rem .55rem; border-width: 1px; border-radius: 8px; font-size: 12.5px; text-align: left; line-height: 1.2; min-height: 36px; }
+.modal-edit .type-opt .ti { font-size: 14px; width: 1.3em; text-align: center; flex-shrink: 0; line-height: 1; }
+.modal-edit .type-opt:hover { border-color: #93c5fd; }
+.pv-sub { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin: .2rem 0 .1rem; }
+.pv-sub span { text-transform: none; letter-spacing: 0; }
+.modal-edit .pv-checks { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: .25rem .8rem; margin: 0 0 .4rem; }
+.modal-edit .pv-checks label { align-items: flex-start; }
+.modal-edit .pv-checks label span { display: flex; flex-direction: column; }
+.modal-edit .pv-checks small { font-size: 11px; }
+.modal-edit .pv-names { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.modal-edit .act-row > *, .modal-edit .cf-row > * { min-width: 0; }
+.modal-edit .act-row .act-v, .modal-edit .act-row .act-u { min-width: 140px; }
+@media (max-width: 560px) { .modal-edit .form-grid { grid-template-columns: minmax(0, 1fr); } }
+/* opções avançadas vão para o fim do formulário (depois de dimensão e medida) */
+.modal-edit .form-grid > .pv-opts { order: 20; }
+.modal-edit .form-grid > [data-show="cond"] { order: 21; }

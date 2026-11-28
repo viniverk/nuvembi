@@ -6,10 +6,10 @@
 //    para redimensionar
 // =============================================================
 
-import { isCodeName, toNumber } from './parser.js?v=37';
-import { compile, formatValue, FORMATS, FUNCTIONS_HELP } from './formula.js?v=37';
-import { buildModel } from './model.js?v=37';
-import { ColTable } from './coltable.js?v=37';
+import { isCodeName, toNumber } from './parser.js?v=38';
+import { compile, formatValue, FORMATS, FUNCTIONS_HELP } from './formula.js?v=38';
+import { buildModel } from './model.js?v=38';
+import { ColTable } from './coltable.js?v=38';
 
 const PALETTE = ['#2563eb', '#0d9488', '#f59e0b', '#db2777', '#7c3aed', '#16a34a', '#ea580c', '#0891b2', '#64748b'];
 const AGG = { sum: 'Soma', avg: 'Média', max: 'Máximo', min: 'Mínimo', count: 'Contagem', countd: 'Contagem distinta' };
@@ -1510,18 +1510,20 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
         <label class="field" data-show="dim2"><span>Sub-linhas <small class="muted">(opcional, com subtotal)</small></span><select name="dim2">${opt('', '— nenhuma —', !base.dim2)}${dimOptsFor(base.dim2)}</select></label>
         <label class="field" data-show="pcol"><span>Colunas <small class="muted">(opcional)</small></span><select name="pcol">${opt('', '— nenhuma —', !base.pcol)}${dimOptsFor(base.pcol)}</select></label>
         <div class="field wide pv-opts" data-show="pvopts"><span>Opções da tabela dinâmica</span>
+          <small class="muted pv-sub">Mostrar / ocultar</small>
           <div class="pv-checks">
-            <label><input type="checkbox" name="pvNull" ${base.pvNull ? 'checked' : ''}> Ocultar valores vazios das dimensões <small class="muted">(vazio / sem ligação — saem também dos totais)</small></label>
-            <label><input type="checkbox" name="pvZero" ${base.pvZero ? 'checked' : ''}> Ocultar linhas e colunas sem valor (zero)</label>
-            <label><input type="checkbox" name="pvTotRow" ${base.pvTotRow !== false ? 'checked' : ''}> Mostrar linha de total geral</label>
-            <label data-pv-only="cols"><input type="checkbox" name="pvTotCol" ${base.pvTotCol !== false ? 'checked' : ''}> Mostrar coluna Total</label>
-            <label data-pv-only="sub"><input type="checkbox" name="pvSub" ${base.pvSub !== false ? 'checked' : ''}> Mostrar subtotais dos grupos</label>
+            <label><input type="checkbox" name="pvNull" ${base.pvNull ? 'checked' : ''}><span>Ocultar valores vazios <small class="muted">vazio / sem ligação — saem também dos totais</small></span></label>
+            <label><input type="checkbox" name="pvZero" ${base.pvZero ? 'checked' : ''}><span>Ocultar linhas e colunas sem valor (zero)</span></label>
+            <label><input type="checkbox" name="pvTotRow" ${base.pvTotRow !== false ? 'checked' : ''}><span>Linha de total geral</span></label>
+            <label data-pv-only="cols"><input type="checkbox" name="pvTotCol" ${base.pvTotCol !== false ? 'checked' : ''}><span>Coluna Total</span></label>
+            <label data-pv-only="sub"><input type="checkbox" name="pvSub" ${base.pvSub !== false ? 'checked' : ''}><span>Subtotais dos grupos</span></label>
           </div>
+          <small class="muted pv-sub">Renomear colunas <span>(em branco = nome do campo)</span></small>
           <div class="pv-names">
-            <label>Nome da coluna das linhas <input name="pvL1" maxlength="40" value="${esc(base.pvL1 || '')}" placeholder="(nome do campo)"></label>
-            <label data-pv-only="sub">Nome das sub-linhas <input name="pvL2" maxlength="40" value="${esc(base.pvL2 || '')}" placeholder="(nome do campo)"></label>
-            <label>Nome da coluna de valor / Total <input name="pvLV" maxlength="40" value="${esc(base.pvLV || '')}" placeholder="(automático)"></label>
-            <label>Nome da linha de total <input name="pvLT" maxlength="40" value="${esc(base.pvLT || '')}" placeholder="Total geral"></label>
+            <label>Coluna das linhas <input name="pvL1" maxlength="40" value="${esc(base.pvL1 || '')}" placeholder="(nome do campo)"></label>
+            <label data-pv-only="sub">Sub-linhas <input name="pvL2" maxlength="40" value="${esc(base.pvL2 || '')}" placeholder="(nome do campo)"></label>
+            <label>Coluna de valor / Total <input name="pvLV" maxlength="40" value="${esc(base.pvLV || '')}" placeholder="(automático)"></label>
+            <label>Linha de total <input name="pvLT" maxlength="40" value="${esc(base.pvLT || '')}" placeholder="Total geral"></label>
           </div></div>
         <label class="field" data-show="grain"><span>Agrupar data por</span><select name="grain">${Object.entries(GRAINS).map(([k, v]) => opt(k, v, k === (base.grain || 'month'))).join('')}</select></label>
         <label class="field" data-show="measure"><span>Medida</span><select name="measure">
@@ -1657,6 +1659,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
     });
 
     const form = modal.querySelector('form');
+    form.classList.add('modal-edit');   // janela de edição de gráfico: mais larga e compacta
     const refresh = () => {
       const t = form.type.value;
       // campo de texto como medida: só contagem ou contagem distinta
