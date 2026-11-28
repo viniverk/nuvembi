@@ -6,10 +6,10 @@
 //    para redimensionar
 // =============================================================
 
-import { isCodeName, toNumber } from './parser.js?v=36';
-import { compile, formatValue, FORMATS, FUNCTIONS_HELP } from './formula.js?v=36';
-import { buildModel } from './model.js?v=36';
-import { ColTable } from './coltable.js?v=36';
+import { isCodeName, toNumber } from './parser.js?v=37';
+import { compile, formatValue, FORMATS, FUNCTIONS_HELP } from './formula.js?v=37';
+import { buildModel } from './model.js?v=37';
+import { ColTable } from './coltable.js?v=37';
 
 const PALETTE = ['#2563eb', '#0d9488', '#f59e0b', '#db2777', '#7c3aed', '#16a34a', '#ea580c', '#0891b2', '#64748b'];
 const AGG = { sum: 'Soma', avg: 'Média', max: 'Máximo', min: 'Mínimo', count: 'Contagem', countd: 'Contagem distinta' };
@@ -1182,8 +1182,9 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
       const isDate = c.type === 'date';
       return {
         name, isDate,
-        keys: isDate ? i => vals(i).map(v => dateKey(v, grain)) : i => { const vs = vals(i); return vs.length ? vs.map(v => v ?? '(vazio)') : ['(sem ligação)']; },
-        label: k => isDate ? dateLabel(k, grain) : String(k)
+        keys: isDate ? i => { const vs = vals(i); return vs.length ? vs.map(v => dateKey(v, grain) ?? '(vazio)') : ['(sem ligação)']; }
+          : i => { const vs = vals(i); return vs.length ? vs.map(v => v ?? '(vazio)') : ['(sem ligação)']; },
+        label: k => isDate && k !== '(vazio)' && k !== '(sem ligação)' ? dateLabel(k, grain) : String(k)
       };
     };
     const K1 = keyer(w.dim), K2 = keyer(w.dim2), KC = keyer(w.pcol);
@@ -1191,9 +1192,13 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
     const A = '\u0002', S = '\u0001';
     const buckets = new Map(), kids = new Map(), colSet = new Set();
     const put = (k, i) => { let a = buckets.get(k); if (!a) { a = []; buckets.set(k, a); } a.push(i); };
+    // ocultar vazios: os registros sem valor na dimensão saem da tabela e dos totais
+    const isNullKey = k => k === '(vazio)' || k === '(sem ligação)';
+    const noNull = arr => w.pvNull ? arr.filter(k => !isNullKey(k)) : arr;
     for (let j = 0; j < rows.length; j++) {
       const i = rows[j];
-      const a1 = K1.keys(i), a2 = K2 ? K2.keys(i) : [A], ac = KC ? KC.keys(i) : [A];
+      const a1 = noNull(K1.keys(i)), a2 = K2 ? noNull(K2.keys(i)) : [A], ac = KC ? noNull(KC.keys(i)) : [A];
+      if (!a1.length || !a2.length || !ac.length) continue;
       const set = new Set();
       for (const k1 of a1) {
         if (!kids.has(k1)) kids.set(k1, new Set());
@@ -1221,25 +1226,34 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
     const sort = w.sort || 'label';
     const order = (list, total) => sort === 'label' ? list.sort(byLabel) : list.sort((a, b) => sort === 'asc' ? (total(a) ?? 0) - (total(b) ?? 0) : (total(b) ?? 0) - (total(a) ?? 0));
     const MAXC = 40, MAX1 = 300, MAX2 = 200;
-    const allCols = KC ? [...colSet].sort(byLabel) : [];
+    // ocultar linhas/colunas sem valor (zero ou vazio)
+    const hasVal = v => v !== null && v !== undefined && !Number.isNaN(v) && v !== 0;
+    const allCols = KC ? [...colSet].sort(byLabel).filter(kc => !w.pvZero || hasVal(val(A, A, kc))) : [];
     const colKeys = allCols.slice(0, MAXC);
-    const l1 = order([...kids.keys()], k1 => val(k1, A, A));
+    const l1 = order([...kids.keys()].filter(k1 => !w.pvZero || hasVal(val(k1, A, A))), k1 => val(k1, A, A));
+    const showTotCol = !KC || w.pvTotCol !== false;   // sem colunas, a única coluna de valor sempre aparece
+    const showTotRow = w.pvTotRow !== false, showSub = w.pvSub !== false;
     const closed = pivotOpen.get(w.id) || new Set();
     pivotOpen.set(w.id, closed);
     const cfStyle = v => { const c = condColor(w, v); return c ? ` style="color:${c};font-weight:600"` : ''; };
-    const cells = (k1, k2) => (KC ? colKeys.map(kc => `<td class="number"${cfStyle(val(k1, k2, kc))}>${esc(fv(w, val(k1, k2, kc)))}</td>`).join('') : '') + `<td class="number pv-tot"${cfStyle(val(k1, k2, A))}>${esc(fv(w, val(k1, k2, A)))}</td>`;
-    const head = `<tr><th>${esc(K1.name)}${K2 ? ` <span class="muted">/ ${esc(K2.name)}</span>` : ''}</th>${KC ? colKeys.map(kc => `<th class="number">${esc(KC.label(kc))}</th>`).join('') : ''}<th class="number">${KC ? 'Total' : esc(measureLabel(w))}</th></tr>`;
+    const cells = (k1, k2, blank) => blank ? (KC ? colKeys.map(() => '<td></td>').join('') : '') + (showTotCol ? '<td class="pv-tot"></td>' : '')
+      : (KC ? colKeys.map(kc => `<td class="number"${cfStyle(val(k1, k2, kc))}>${esc(fv(w, val(k1, k2, kc)))}</td>`).join('') : '')
+        + (showTotCol ? `<td class="number pv-tot"${cfStyle(val(k1, k2, A))}>${esc(fv(w, val(k1, k2, A)))}</td>` : '');
+    // nomes das colunas: os escolhidos na edição ou os nomes dos campos
+    const n1 = w.pvL1 || K1.name, n2 = K2 ? (w.pvL2 || K2.name) : '';
+    const nv = w.pvLV || (KC ? 'Total' : measureLabel(w));
+    const head = `<tr><th>${esc(n1)}${K2 ? ` <span class="muted">/ ${esc(n2)}</span>` : ''}</th>${KC ? colKeys.map(kc => `<th class="number">${esc(KC.label(kc))}</th>`).join('') : ''}${showTotCol ? `<th class="number">${esc(nv)}</th>` : ''}</tr>`;
     let html = '';
     l1.slice(0, MAX1).forEach((k1, n) => {
-      const sub = K2 ? order([...kids.get(k1)], k2 => val(k1, k2, A)) : [];
+      const sub = K2 ? order([...kids.get(k1)].filter(k2 => !w.pvZero || hasVal(val(k1, k2, A))), k2 => val(k1, k2, A)) : [];
       const isClosed = closed.has(String(k1));
       html += `<tr class="pv-l1 ${K2 ? 'pv-grp' : ''}" data-g="${n}">
-        <td>${K2 ? `<button type="button" class="pv-tog" data-g="${n}">${isClosed ? '▸' : '▾'}</button>` : ''}<span class="pv-lbl ${K1.isDate ? '' : 'clickable'}" data-f="1" data-key="${esc(k1)}">${esc(K1.label(k1))}</span>${K2 ? ` <small class="muted">(${sub.length})</small>` : ''}</td>${cells(k1, A)}</tr>`;
+        <td>${K2 ? `<button type="button" class="pv-tog" data-g="${n}">${isClosed ? '▸' : '▾'}</button>` : ''}<span class="pv-lbl ${K1.isDate ? '' : 'clickable'}" data-f="1" data-key="${esc(k1)}">${esc(K1.label(k1))}</span>${K2 ? ` <small class="muted">(${sub.length})</small>` : ''}</td>${cells(k1, A, K2 && !showSub)}</tr>`;
       sub.slice(0, MAX2).forEach(k2 => {
         html += `<tr class="pv-l2" data-p="${n}" ${isClosed ? 'hidden' : ''}><td><span class="pv-lbl ${K2.isDate ? '' : 'clickable'}" data-f="2" data-key="${esc(k2)}">${esc(K2.label(k2))}</span></td>${cells(k1, k2)}</tr>`;
       });
     });
-    html += `<tr class="pv-total"><td>Total geral</td>${cells(A, A)}</tr>`;
+    if (showTotRow) html += `<tr class="pv-total"><td>${esc(w.pvLT || 'Total geral')}</td>${cells(A, A)}</tr>`;
     const notes = [l1.length > MAX1 ? `mostrando ${MAX1} de ${nf.format(l1.length)} linhas` : '', allCols.length > MAXC ? `mostrando ${MAXC} de ${allCols.length} colunas` : ''].filter(Boolean);
     body.innerHTML = `${K2 ? '<div class="pv-tools"><button type="button" class="btn link" data-pv="open">Expandir tudo</button><button type="button" class="btn link" data-pv="close">Recolher tudo</button></div>' : ''}
       <div class="table-wrap fill"><table class="pivot"><thead>${head}</thead><tbody>${html}</tbody></table></div>
@@ -1495,6 +1509,20 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
         <label class="field" data-show="dim"><span>Analisar por</span><select name="dim">${dimOpts}</select></label>
         <label class="field" data-show="dim2"><span>Sub-linhas <small class="muted">(opcional, com subtotal)</small></span><select name="dim2">${opt('', '— nenhuma —', !base.dim2)}${dimOptsFor(base.dim2)}</select></label>
         <label class="field" data-show="pcol"><span>Colunas <small class="muted">(opcional)</small></span><select name="pcol">${opt('', '— nenhuma —', !base.pcol)}${dimOptsFor(base.pcol)}</select></label>
+        <div class="field wide pv-opts" data-show="pvopts"><span>Opções da tabela dinâmica</span>
+          <div class="pv-checks">
+            <label><input type="checkbox" name="pvNull" ${base.pvNull ? 'checked' : ''}> Ocultar valores vazios das dimensões <small class="muted">(vazio / sem ligação — saem também dos totais)</small></label>
+            <label><input type="checkbox" name="pvZero" ${base.pvZero ? 'checked' : ''}> Ocultar linhas e colunas sem valor (zero)</label>
+            <label><input type="checkbox" name="pvTotRow" ${base.pvTotRow !== false ? 'checked' : ''}> Mostrar linha de total geral</label>
+            <label data-pv-only="cols"><input type="checkbox" name="pvTotCol" ${base.pvTotCol !== false ? 'checked' : ''}> Mostrar coluna Total</label>
+            <label data-pv-only="sub"><input type="checkbox" name="pvSub" ${base.pvSub !== false ? 'checked' : ''}> Mostrar subtotais dos grupos</label>
+          </div>
+          <div class="pv-names">
+            <label>Nome da coluna das linhas <input name="pvL1" maxlength="40" value="${esc(base.pvL1 || '')}" placeholder="(nome do campo)"></label>
+            <label data-pv-only="sub">Nome das sub-linhas <input name="pvL2" maxlength="40" value="${esc(base.pvL2 || '')}" placeholder="(nome do campo)"></label>
+            <label>Nome da coluna de valor / Total <input name="pvLV" maxlength="40" value="${esc(base.pvLV || '')}" placeholder="(automático)"></label>
+            <label>Nome da linha de total <input name="pvLT" maxlength="40" value="${esc(base.pvLT || '')}" placeholder="Total geral"></label>
+          </div></div>
         <label class="field" data-show="grain"><span>Agrupar data por</span><select name="grain">${Object.entries(GRAINS).map(([k, v]) => opt(k, v, k === (base.grain || 'month'))).join('')}</select></label>
         <label class="field" data-show="measure"><span>Medida</span><select name="measure">
           ${cfg.masters.length ? `<optgroup label="Itens mestres">${cfg.masters.map(m => opt('m:' + m.id, 'ƒ ' + m.name, base.measure === 'm:' + m.id)).join('')}</optgroup>` : ''}
@@ -1588,6 +1616,10 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
         fpCols: t === 'filterpane' ? +form.fpCols.value : base.fpCols,
         fpStyle: t === 'filterpane' ? form.fpStyle.value : base.fpStyle,
         dim2: t === 'pivot' ? (form.dim2.value || null) : base.dim2,
+        ...(t === 'pivot' ? {
+          pvNull: form.pvNull.checked, pvZero: form.pvZero.checked, pvTotRow: form.pvTotRow.checked, pvTotCol: form.pvTotCol.checked, pvSub: form.pvSub.checked,
+          pvL1: form.pvL1.value.trim(), pvL2: form.pvL2.value.trim(), pvLV: form.pvLV.value.trim(), pvLT: form.pvLT.value.trim()
+        } : {}),
         pcol: t === 'pivot' ? (form.pcol.value || null) : base.pcol,
         text: t === 'text' ? form.txt.value : base.text,
         align: t === 'text' ? form.align.value : base.align,
@@ -1636,7 +1668,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
       const noChart = ['datatable', 'filterpane', 'text', 'button'].includes(t);   // sem dimensão/medida
       const show = {
         dim: !['kpi', 'gauge', 'datatable', 'filterpane', 'text', 'button'].includes(t),
-        dim2: t === 'pivot', pcol: t === 'pivot',
+        dim2: t === 'pivot', pcol: t === 'pivot', pvopts: t === 'pivot',
         target: t === 'kpi' || t === 'gauge',
         targetValue: (t === 'kpi' || t === 'gauge') && form.target.value === '__value',
         grain: !['kpi', 'gauge', 'datatable', 'filterpane'].includes(t) && (dimCol?.type === 'date' || (t === 'pivot' && (isDateF(form.dim2.value) || isDateF(form.pcol.value)))),
@@ -1658,6 +1690,11 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
       form.querySelectorAll('[data-show]').forEach(f => (f.hidden = !show[f.dataset.show]));
       form.querySelector('[data-show="dim"] > span').textContent = t === 'pivot' ? 'Linhas' : 'Analisar por';
       form.querySelector('input[name=wtitle]').closest('.field').hidden = t === 'button';
+      // opções que só fazem sentido com colunas / sub-linhas
+      form.querySelectorAll('[data-pv-only="cols"]').forEach(x => { x.hidden = !form.pcol.value; });
+      form.querySelectorAll('[data-pv-only="sub"]').forEach(x => { x.hidden = !form.dim2.value; });
+      form.pvL1.placeholder = form.dim.value || '(nome do campo)'; form.pvL2.placeholder = form.dim2.value || '(nome do campo)';
+      form.pvLV.placeholder = form.pcol.value ? 'Total' : '(nome da medida)';
       // ações do botão: mostra só o que cada ação precisa
       form.querySelectorAll('[data-act-row]').forEach(row => {
         const ty = row.querySelector('select').value;

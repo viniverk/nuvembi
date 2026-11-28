@@ -19,8 +19,8 @@
 //            comentários //, /* */ e REM.
 //  Roda inteiro no navegador sobre as tabelas colunares (ColTable).
 // =============================================================
-import { ColTable } from './coltable.js?v=36';
-import { toNumber, toISODate } from './parser.js?v=36';
+import { ColTable } from './coltable.js?v=37';
+import { toNumber, toISODate } from './parser.js?v=37';
 
 export class ScriptError extends Error {
   constructor(msg, line) { super(msg); this.line = line; }
