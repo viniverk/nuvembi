@@ -6,10 +6,10 @@
 //    para redimensionar
 // =============================================================
 
-import { isCodeName, toNumber } from './parser.js?v=35';
-import { compile, formatValue, FORMATS, FUNCTIONS_HELP } from './formula.js?v=35';
-import { buildModel } from './model.js?v=35';
-import { ColTable } from './coltable.js?v=35';
+import { isCodeName, toNumber } from './parser.js?v=36';
+import { compile, formatValue, FORMATS, FUNCTIONS_HELP } from './formula.js?v=36';
+import { buildModel } from './model.js?v=36';
+import { ColTable } from './coltable.js?v=36';
 
 const PALETTE = ['#2563eb', '#0d9488', '#f59e0b', '#db2777', '#7c3aed', '#16a34a', '#ea580c', '#0891b2', '#64748b'];
 const AGG = { sum: 'Soma', avg: 'Média', max: 'Máximo', min: 'Mínimo', count: 'Contagem', countd: 'Contagem distinta' };
@@ -28,7 +28,9 @@ export const TYPES = {
   table: { label: 'Tabela resumo', icon: '▤', h: 320 },
   pivot: { label: 'Tabela dinâmica', icon: '⊞', h: 400 },
   datatable: { label: 'Tabela de dados', icon: '▦', h: 420 },
-  filterpane: { label: 'Painel de filtro', icon: '☷', h: 300 }
+  filterpane: { label: 'Painel de filtro', icon: '☷', h: 300 },
+  text: { label: 'Texto e imagem', icon: 'T', h: 230 },
+  button: { label: 'Botão', icon: '▭', h: 60 }
 };
 const GAP = 16;          // espaço entre os cartões (px)
 const COLS = 24;         // colunas da grade livre
@@ -312,9 +314,34 @@ function periodWindow(ref, period, compare) {
   return null;
 }
 
+const CF_TYPES = ['kpi', 'gauge', 'bar', 'hbar', 'line', 'area', 'pie', 'doughnut', 'table', 'pivot'];
+// formatação condicional: regras [{op, v, v2, color}] testadas na ordem; a primeira que bate dá a cor
+export const CF_OPS = { '<': 'menor que', '<=': 'menor ou igual a', '>': 'maior que', '>=': 'maior ou igual a', '=': 'igual a', 'between': 'entre' };
+export const CF_COLORS = { '#dc2626': 'Vermelho', '#f59e0b': 'Laranja', '#eab308': 'Amarelo', '#16a34a': 'Verde', '#2563eb': 'Azul', '#7c3aed': 'Roxo', '#64748b': 'Cinza' };
+// aceita número no formato brasileiro: 500.000 · 1.234,56 · 0,5 · 1500
+const cfNum = x => {
+  if (x === '' || x === null || x === undefined) return NaN;
+  const t = String(x).trim().replace(/\s|R\$/g, '');
+  if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(t) || t.includes(',')) return Number(t.replace(/\./g, '').replace(',', '.'));
+  const n = Number(t);
+  return Number.isFinite(n) ? n : NaN;
+};
+function condColor(w, v) {
+  if (!Array.isArray(w.cond) || !w.cond.length || v === null || v === undefined || Number.isNaN(v)) return null;
+  for (const r of w.cond) {
+    const a = cfNum(r.v), b = cfNum(r.v2);
+    if (Number.isNaN(a)) continue;
+    const ok = r.op === '<' ? v < a : r.op === '<=' ? v <= a : r.op === '>' ? v > a : r.op === '>=' ? v >= a
+      : r.op === '=' ? Math.abs(v - a) < 1e-9 : r.op === 'between' ? v >= Math.min(a, b) && v <= Math.max(a, b) : false;
+    if (ok) return r.color;
+  }
+  return null;
+}
+
 function autoTitle(w, ds) {
   if (w.type === 'datatable') return 'Dados';
   if (w.type === 'filterpane') return 'Filtros';
+  if (w.type === 'text' || w.type === 'button') return '';
   if (w.type === 'kpi' || w.type === 'gauge') return measureLabel(w);
   if (w.type === 'pivot') return `${measureLabel(w)} por ${[w.dim, w.dim2].filter(Boolean).join(' / ') || '—'}${w.pcol ? ' × ' + w.pcol : ''}`;
   const dimCol = (COLUMNS.length ? COLUMNS : ds.columns).find(c => c.name === w.dim);
@@ -688,9 +715,11 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
 
   function widgetHtml(w) {
     const title = w.title || autoTitle(w, ds);
+    // botão e texto sem título: sem a faixa de título fora da edição
+    const bare = !editing && (w.type === 'button' || (w.type === 'text' && !title));
     return `
-      <section class="widget w-${w.type}" data-id="${w.id}">
-        <header class="w-head">
+      <section class="widget w-${w.type} ${bare ? 'w-bare' : ''}" data-id="${w.id}">
+        <header class="w-head" ${bare ? 'hidden' : ''}>
           ${editing ? '<span class="grip" title="Arraste para mover">⠿</span>' : ''}
           <h3 title="${esc(title)}">${esc(title)}</h3>
           ${editing ? `<div class="w-tools">
@@ -802,6 +831,8 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
     }
 
     if (w.type === 'filterpane') { fillFilterPane(w, body); return; }
+    if (w.type === 'text') { fillText(w, body, ctx); return; }
+    if (w.type === 'button') { fillButton(w, body); return; }
 
     if (w.type === 'datatable' && Array.isArray(w.fields) && w.fields.some(n => !(model.byId[w.table] || model.primary).columns.some(c => c.name === n))) {
       fillMultiTable(w, body, ctx); return;
@@ -870,7 +901,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
           <div class="goal-txt"><span class="delta ${diff >= 0 ? 'up' : 'down'}">${diff >= 0 ? '▲' : '▼'} ${formatValue(Math.abs(diff), 'percent')}</span> ${diff >= 0 ? 'acima' : 'abaixo'} da meta <span class="muted">(${esc(fv(w, tgt, true))} · ${formatValue(pct, 'percent')} atingido)</span></div>
         </div>`;
       }
-      body.innerHTML = `<div class="kpi-val" style="color:${color}" title="${esc(fv(w, v))}">${esc(fv(w, v, true))}</div>${sub}`;
+      body.innerHTML = `<div class="kpi-val" style="color:${condColor(w, v) || color}" title="${esc(fv(w, v))}">${esc(fv(w, v, true))}</div>${sub}`;
       return;
     }
 
@@ -881,7 +912,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
       if (!window.Chart) { body.innerHTML = '<div class="muted center">Biblioteca de gráficos não carregou.</div>'; return; }
       const pct = v === null ? 0 : v / tgt;
       const fill = Math.max(0, Math.min(1, pct));
-      const gc = goalColor(pct);
+      const gc = condColor(w, v) || goalColor(pct);
       body.innerHTML = `<div class="gauge">
         <div class="chart-box"><canvas></canvas></div>
         <div class="gauge-center"><div class="gauge-val" style="color:${gc}" title="${esc(fv(w, v))}">${esc(fv(w, v, true))}</div>
@@ -908,8 +939,8 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
       body.innerHTML = `<div class="table-wrap fill"><table class="summary">
         <thead><tr><th>${esc(w.dim)}</th><th class="number">${esc(measureLabel(w))}</th>${isAdditive(w) ? '<th class="number">%</th>' : ''}</tr></thead>
         <tbody>${g.labels.map((l, i) => `<tr data-key="${esc(g.keys[i])}" class="${g.isDate ? '' : 'clickable'}">
-          <td><div class="bar-cell"><span style="width:${Math.abs(g.values[i] || 0) / max * 100}%;background:${color}22"></span>${esc(l)}</div></td>
-          <td class="number">${esc(fv(w, g.values[i]))}</td>
+          <td><div class="bar-cell"><span style="width:${Math.abs(g.values[i] || 0) / max * 100}%;background:${condColor(w, g.values[i]) || color}22"></span>${esc(l)}</div></td>
+          <td class="number" ${condColor(w, g.values[i]) ? `style="color:${condColor(w, g.values[i])};font-weight:600"` : ''}>${esc(fv(w, g.values[i]))}</td>
           ${isAdditive(w) ? `<td class="number">${total ? nf.format(g.values[i] / total * 100) : 0}%</td>` : ''}</tr>`).join('')}</tbody>
       </table></div>`;
       if (!g.isDate) body.querySelectorAll('tr[data-key]').forEach(tr => tr.addEventListener('click', () => toggleFilter(w.dim, tr.dataset.key)));
@@ -935,7 +966,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
     const axisTick = function (v) { const l = this.type === 'category' ? this.getLabelForValue(v) : v; return typeof l === 'number' ? fmtShort(l) : String(l).slice(0, 20); };
     let chart;
     if (pie) {
-      const colors = g.keys.map((k, i) => k === '__outros' ? '#cbd5e1' : PALETTE[(i + (w.color || 0)) % (PALETTE.length - 1)]);
+      const colors = g.keys.map((k, i) => k === '__outros' ? '#cbd5e1' : condColor(w, g.values[i]) || PALETTE[(i + (w.color || 0)) % (PALETTE.length - 1)]);
       chart = new Chart(canvas, {
         type: w.type,
         data: { labels: g.labels, datasets: [{ data: g.values, backgroundColor: colors, borderColor: '#fff', borderWidth: 2 }] },
@@ -951,7 +982,9 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
           labels: g.labels,
           datasets: [{
             label: measureLabel(w), data: g.values,
-            backgroundColor: line ? color + '22' : color, borderColor: color,
+            backgroundColor: line ? color + '22' : (w.cond?.length ? g.values.map(v => condColor(w, v) || color) : color), borderColor: color,
+            pointBackgroundColor: line && w.cond?.length ? g.values.map(v => condColor(w, v) || color) : color,
+            pointBorderColor: line && w.cond?.length ? g.values.map(v => condColor(w, v) || color) : color,
             borderRadius: 4, fill: w.type === 'area', tension: .25, pointRadius: g.values.length > 60 ? 0 : 3
           }]
         },
@@ -1003,6 +1036,86 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
         <tbody>${out.map(r => `<tr>${r.map((v, k) => `<td class="${picked[k].type}">${v === null || v === undefined ? '<span class="muted">—</span>' : esc(fmtCell(v, picked[k].type))}</td>`).join('')}</tr>`).join('')}</tbody>
       </table></div>
       <div class="muted small">${total > LIMIT || out.length >= LIMIT ? `Mostrando ${LIMIT} linhas de ${nf.format(total)} registros de ${esc(base.name)}.` : `${nf.format(total)} registro(s) de ${esc(base.name)}.`}${multi ? ' Alguns registros têm mais de um valor ligado e aparecem em mais de uma linha.' : ''}${unlinked.length ? ` ⚠ Sem ligação com ${esc(base.name)}: ${esc(unlinked.map(c => c.name).join(', '))}.` : ''}</div>`;
+  }
+
+  // ---------- texto e imagem ----------
+  // {=Sum([Valor])} calcula com as seleções atuais; {=Sum([Valor]) | moeda} escolhe o formato; {Faturamento} usa um item mestre
+  const FMT_ALIAS = { moeda: 'currency', 'r$': 'currency', '%': 'percent', percentual: 'percent', inteiro: 'integer', numero: 'number', número: 'number' };
+  function evalExpr(expr, ctx) {
+    let fmt = 'auto';
+    const m = expr.match(/^(.*)\|\s*([^|]+)$/);
+    if (m) { expr = m[1]; fmt = FMT_ALIAS[m[2].trim().toLowerCase()] || 'auto'; }
+    const c = compile(expr.trim(), cols);
+    if (c.error) return { error: c.error };
+    const tt = model.measureTable(c.fields, null);
+    if (!tt) return { error: 'campos de tabelas sem ligação' };
+    return { text: formatValue(c.bind(tt.t)(ctx.state[tt.id]), fmt) };
+  }
+  function renderRich(src, ctx) {
+    let h = esc(src || '');
+    // valores dinâmicos
+    h = h.replace(/\{=([^}]+)\}/g, (all, ex) => {
+      const r = evalExpr(ex.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"), ctx);
+      return r.error ? `<span class="tx-err" title="${esc(r.error)}">⚠ fórmula</span>` : `<span class="tx-val">${esc(r.text)}</span>`;
+    });
+    h = h.replace(/\{([^{}=][^{}]*)\}/g, (all, name) => {
+      const mm = cfg.masters.find(x => x.name.toLowerCase() === name.trim().toLowerCase());
+      if (!mm || compiledOf(mm).error) return all;
+      const tt = model.measureTable(compiledOf(mm).fields, null);
+      if (!tt) return all;
+      const v = valueOf(tt.t, ctx.state[tt.id], { measure: 'm:' + mm.id });
+      return `<span class="tx-val">${esc(formatValue(v, mm.format || 'auto'))}</span>`;
+    });
+    // formatação simples: # título, ## subtítulo, **negrito**, *itálico*, - lista, [texto](https://link)
+    h = h.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    const out = [];
+    let list = false;
+    for (const line of h.split('\n')) {
+      const li = line.match(/^\s*[-•]\s+(.*)/);
+      if (li) { if (!list) { out.push('<ul>'); list = true; } out.push(`<li>${li[1]}</li>`); continue; }
+      if (list) { out.push('</ul>'); list = false; }
+      if (/^##\s/.test(line)) out.push(`<h3>${line.replace(/^##\s+/, '')}</h3>`);
+      else if (/^#\s/.test(line)) out.push(`<h2>${line.replace(/^#\s+/, '')}</h2>`);
+      else if (!line.trim()) out.push('<div class="tx-gap"></div>');
+      else out.push(`<p>${line}</p>`);
+    }
+    if (list) out.push('</ul>');
+    return out.join('');
+  }
+  function fillText(w, body, ctx) {
+    const pos = w.imgPos || 'top';
+    const img = w.img ? `<div class="tx-img tx-img-${pos}" style="background-image:url('${w.img}')"></div>` : '';
+    const txt = (w.text || '').trim() ? `<div class="tx-body" style="text-align:${w.align || 'left'};font-size:${{ s: 13, m: 15, l: 20, xl: 28 }[w.size || 'm']}px">${renderRich(w.text, ctx)}</div>` : '';
+    body.innerHTML = !img && !txt ? '<div class="muted center small">Escreva o texto ou escolha uma imagem: Editar → ✎.</div>'
+      : `<div class="tx tx-${w.img ? pos : 'none'}">${img}${pos === 'bg' && w.img ? `<div class="tx-over">${txt}</div>` : txt}</div>`;
+  }
+
+  // ---------- botão com ações ----------
+  const BTN_ACTIONS = { clearAll: 'Limpar todas as seleções', clearField: 'Limpar seleção de um campo', select: 'Selecionar valores', sheet: 'Ir para a pasta', url: 'Abrir link' };
+  function fillButton(w, body) {
+    const col = PALETTE[w.color || 0] || PALETTE[0];
+    body.innerHTML = `<button type="button" class="w-btn" style="background:${col}" title="${editing ? 'No modo edição o botão não executa' : ''}">${esc(w.btnLabel || 'Botão')}</button>`;
+    body.querySelector('.w-btn').addEventListener('click', () => { if (!editing) runActions(w.actions || []); });
+  }
+  function runActions(actions) {
+    let next = clone(cfg.filters), changed = false, goTo = null, url = null;
+    for (const a of actions) {
+      if (a.type === 'clearAll') { next = {}; changed = true; }
+      else if (a.type === 'clearField' && a.field) { next[a.field] = []; changed = true; }
+      else if (a.type === 'select' && a.field) {
+        const wanted = String(a.values || '').split(/[;,]/).map(x => x.trim()).filter(Boolean);
+        const all = allValues(a.field);
+        // aceita o valor exato ou o rótulo mostrado (ex.: nome do mês), sem diferenciar maiúsculas
+        next[a.field] = all.filter(v => wanted.some(x => x.toLowerCase() === String(v).toLowerCase() || x.toLowerCase() === String(valueLabel(a.field, v)).toLowerCase()));
+        changed = true;
+      }
+      else if (a.type === 'sheet' && a.sheet) goTo = cfg.sheets.findIndex(sh => sh.id === a.sheet);
+      else if (a.type === 'url' && /^https?:\/\//i.test(a.url || '')) url = a.url;
+    }
+    if (goTo !== null && goTo >= 0) { openSheet(goTo); if (!changed) draw(); }
+    if (changed) setFilters(next);
+    if (url) window.open(url, '_blank', 'noopener');
   }
 
   // ---------- painel de filtro: listas de valores na pasta (verde = selecionado, branco = possível, cinza = excluído) ----------
@@ -1113,7 +1226,8 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
     const l1 = order([...kids.keys()], k1 => val(k1, A, A));
     const closed = pivotOpen.get(w.id) || new Set();
     pivotOpen.set(w.id, closed);
-    const cells = (k1, k2) => (KC ? colKeys.map(kc => `<td class="number">${esc(fv(w, val(k1, k2, kc)))}</td>`).join('') : '') + `<td class="number pv-tot">${esc(fv(w, val(k1, k2, A)))}</td>`;
+    const cfStyle = v => { const c = condColor(w, v); return c ? ` style="color:${c};font-weight:600"` : ''; };
+    const cells = (k1, k2) => (KC ? colKeys.map(kc => `<td class="number"${cfStyle(val(k1, k2, kc))}>${esc(fv(w, val(k1, k2, kc)))}</td>`).join('') : '') + `<td class="number pv-tot"${cfStyle(val(k1, k2, A))}>${esc(fv(w, val(k1, k2, A)))}</td>`;
     const head = `<tr><th>${esc(K1.name)}${K2 ? ` <span class="muted">/ ${esc(K2.name)}</span>` : ''}</th>${KC ? colKeys.map(kc => `<th class="number">${esc(KC.label(kc))}</th>`).join('') : ''}<th class="number">${KC ? 'Total' : esc(measureLabel(w))}</th></tr>`;
     let html = '';
     l1.slice(0, MAX1).forEach((k1, n) => {
@@ -1363,6 +1477,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
       .map(c => opt(c.name, c.name + (c.type === 'date' ? ' (data)' : '') + tableHint(c), c.name === base.dim)).join('')
       + (numCols.length ? `<optgroup label="Campos numéricos (ex.: Ano, Mês)">${numCols.map(c => opt(c.name, c.name + tableHint(c), c.name === base.dim)).join('')}</optgroup>` : '');
     const textMeasures = cols.filter(c => c.type !== 'number');
+    const actFieldOpts = sel => [...(cfg.dateCol ? [{ name: '__year' }, { name: '__month' }] : []), ...cols].map(c => opt(c.name, fieldLabel(c.name), c.name === sel)).join('');
     function dimOptsFor(sel) {
       return cols.filter(c => c.type !== 'number').map(c => opt(c.name, c.name + (c.type === 'date' ? ' (data)' : '') + tableHint(c), c.name === sel)).join('')
         + (numCols.length ? `<optgroup label="Campos numéricos (ex.: Ano, Mês)">${numCols.map(c => opt(c.name, c.name + tableHint(c), c.name === sel)).join('')}</optgroup>` : '');
@@ -1388,6 +1503,32 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
           ${numCols.map(c => opt(c.name, c.name + tableHint(c), c.name === base.measure)).join('')}</optgroup>
           ${textMeasures.length ? `<optgroup label="Contar valores (texto e datas)">${textMeasures.map(c => opt(c.name, c.name + tableHint(c), c.name === base.measure)).join('')}</optgroup>` : ''}</select></label>
         ${model.multi ? `<label class="field" data-show="table"><span>Tabela</span><select name="wtable">${model.tables.map(t => opt(t.id, t.name, t.id === (base.table || PID))).join('')}</select></label>` : ''}
+        <div class="field wide" data-show="text"><span>Texto</span>
+          <textarea name="txt" rows="6" placeholder="# Título&#10;Faturamento atual: **{=Sum([Valor_Total]) | moeda}**&#10;- item de lista">${esc(base.text || '')}</textarea>
+          <small class="muted"># título · ## subtítulo · **negrito** · *itálico* · - lista · [texto](https://link) · <code>{=Sum([Campo])}</code> valor com as seleções atuais (formatos: <code>| moeda</code>, <code>| %</code>, <code>| inteiro</code>) · <code>{Nome do item mestre}</code></small></div>
+        <label class="field" data-show="text"><span>Alinhamento</span><select name="align">${opt('left', 'Esquerda', (base.align || 'left') === 'left')}${opt('center', 'Centro', base.align === 'center')}${opt('right', 'Direita', base.align === 'right')}</select></label>
+        <label class="field" data-show="text"><span>Tamanho do texto</span><select name="size">${opt('s', 'Pequeno', base.size === 's')}${opt('m', 'Normal', !base.size || base.size === 'm')}${opt('l', 'Grande', base.size === 'l')}${opt('xl', 'Muito grande', base.size === 'xl')}</select></label>
+        <div class="field wide" data-show="text"><span>Imagem <small class="muted">(logo, foto, banner)</small></span>
+          <div class="img-pick"><div class="img-prev" id="img-prev" style="${base.img ? `background-image:url('${base.img}')` : ''}">${base.img ? '' : 'sem imagem'}</div>
+            <div class="img-btns"><button type="button" class="btn ghost small" id="img-choose">🖼 Escolher imagem</button><button type="button" class="btn ghost small" id="img-clear">✕ Remover</button>
+            <select name="imgPos">${opt('top', 'Acima do texto', (base.imgPos || 'top') === 'top')}${opt('left', 'À esquerda do texto', base.imgPos === 'left')}${opt('right', 'À direita do texto', base.imgPos === 'right')}${opt('bg', 'Fundo (texto por cima)', base.imgPos === 'bg')}${opt('only', 'Só a imagem', base.imgPos === 'only')}</select></div></div>
+          <input type="hidden" name="img" value="${esc(base.img || '')}"></div>
+        <label class="field" data-show="btn"><span>Texto do botão</span><input name="btnLabel" maxlength="40" value="${esc(base.btnLabel || '')}" placeholder="Ex.: Ver só SC"></label>
+        <div class="field wide" data-show="btn"><span>Ações ao clicar <small class="muted">(executadas em ordem)</small></span>
+          ${[0, 1, 2].map(i => { const a = (base.actions || [])[i] || {}; return `<div class="act-row" data-act-row="${i}">
+            <select name="act_type_${i}">${opt('', i ? '— nenhuma —' : '— escolha —', !a.type)}${Object.entries(BTN_ACTIONS).map(([k, l]) => opt(k, l, a.type === k)).join('')}</select>
+            <select name="act_field_${i}" class="act-f">${actFieldOpts(a.field)}</select>
+            <input name="act_values_${i}" class="act-v" placeholder="Valores separados por vírgula (ex.: SC, PR)" value="${esc(a.values || '')}">
+            <select name="act_sheet_${i}" class="act-s">${cfg.sheets.map(sh => opt(sh.id, sh.name, a.sheet === sh.id)).join('')}</select>
+            <input name="act_url_${i}" class="act-u" placeholder="https://…" value="${esc(a.url || '')}"></div>`; }).join('')}</div>
+        <div class="field wide" data-show="cond"><span>Formatação condicional <small class="muted">(cor pelo valor; vale a 1ª regra que bater)</small></span>
+          ${[0, 1, 2].map(i => { const r = (base.cond || [])[i] || {}; return `<div class="cf-row" data-cf-row="${i}">
+            <span class="muted small">Se o valor for</span>
+            <select name="cf_op_${i}">${opt('', '— sem regra —', !r.op)}${Object.entries(CF_OPS).map(([k, l]) => opt(k, l, r.op === k)).join('')}</select>
+            <input name="cf_v_${i}" inputmode="decimal" placeholder="valor" value="${esc(r.v ?? '')}">
+            <span class="muted small cf-and">e</span><input name="cf_v2_${i}" class="cf-v2" inputmode="decimal" placeholder="valor" value="${esc(r.v2 ?? '')}">
+            <select name="cf_color_${i}">${Object.entries(CF_COLORS).map(([k, l]) => opt(k, l, (r.color || ['#dc2626', '#f59e0b', '#16a34a'][i]) === k)).join('')}</select>
+            <span class="cf-dot"></span></div>`; }).join('')}</div>
         <label class="field" data-show="fpLayout"><span>Disposição dos filtros</span><select name="fpLayout">
           ${opt('auto', 'Automática (pelo espaço)', !base.fpLayout || base.fpLayout === 'auto')}
           ${opt('row', 'Em linha (um ao lado do outro)', base.fpLayout === 'row')}
@@ -1448,11 +1589,21 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
         fpStyle: t === 'filterpane' ? form.fpStyle.value : base.fpStyle,
         dim2: t === 'pivot' ? (form.dim2.value || null) : base.dim2,
         pcol: t === 'pivot' ? (form.pcol.value || null) : base.pcol,
+        text: t === 'text' ? form.txt.value : base.text,
+        align: t === 'text' ? form.align.value : base.align,
+        size: t === 'text' ? form.size.value : base.size,
+        img: t === 'text' ? (form.img.value || null) : base.img,
+        imgPos: t === 'text' ? form.imgPos.value : base.imgPos,
+        btnLabel: t === 'button' ? form.btnLabel.value.trim() : base.btnLabel,
+        actions: t === 'button' ? [0, 1, 2].map(i => ({ type: form['act_type_' + i].value, field: form['act_field_' + i].value, values: form['act_values_' + i].value.trim(), sheet: form['act_sheet_' + i].value, url: form['act_url_' + i].value.trim() }))
+          .filter(a => a.type).map(a => ({ type: a.type, ...(a.type === 'clearField' || a.type === 'select' ? { field: a.field } : {}), ...(a.type === 'select' ? { values: a.values } : {}), ...(a.type === 'sheet' ? { sheet: a.sheet } : {}), ...(a.type === 'url' ? { url: a.url } : {}) })) : base.actions,
+        cond: CF_TYPES.includes(t) ? [0, 1, 2].map(i => ({ op: form['cf_op_' + i].value, v: form['cf_v_' + i].value.trim(), v2: form['cf_v2_' + i].value.trim(), color: form['cf_color_' + i].value }))
+          .filter(r => r.op && r.v !== '') : base.cond,
         target: ['kpi', 'gauge'].includes(t) ? (form.target.value || null) : base.target,
         targetValue: ['kpi', 'gauge'].includes(t) ? form.targetValue.value.trim() : base.targetValue
       };
       if (isNew) {
-        w.gw = t === 'kpi' || t === 'filterpane' ? 6 : t === 'datatable' ? COLS : 12;
+        w.gw = t === 'button' ? 4 : t === 'kpi' || t === 'filterpane' ? 6 : t === 'text' ? 8 : t === 'datatable' ? COLS : 12;
         w.gh = Math.round((TYPES[t].h + GAP) / ROW);
         Object.assign(w, findFree(w.gw, w.gh));
         cfg.widgets.push(w);
@@ -1482,9 +1633,9 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
       if (txt && !['count', 'countd'].includes(form.agg.value)) form.agg.value = 'countd';
       const dimCol = cols.find(c => c.name === form.dim.value);
       const isDateF = n => cols.find(c => c.name === n)?.type === 'date';
-      const noChart = t === 'datatable' || t === 'filterpane';   // sem dimensão/medida
+      const noChart = ['datatable', 'filterpane', 'text', 'button'].includes(t);   // sem dimensão/medida
       const show = {
-        dim: !['kpi', 'gauge', 'datatable', 'filterpane'].includes(t),
+        dim: !['kpi', 'gauge', 'datatable', 'filterpane', 'text', 'button'].includes(t),
         dim2: t === 'pivot', pcol: t === 'pivot',
         target: t === 'kpi' || t === 'gauge',
         targetValue: (t === 'kpi' || t === 'gauge') && form.target.value === '__value',
@@ -1495,16 +1646,32 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
         table: false,
         fields: t === 'datatable' || t === 'filterpane',
         fpLayout: t === 'filterpane', fpStyle: t === 'filterpane',
+        text: t === 'text', btn: t === 'button', cond: CF_TYPES.includes(t),
         fpCols: t === 'filterpane' && form.fpLayout.value === 'grid',
         period: t === 'kpi' && !!cfg.dateCol,
         compare: t === 'kpi' && !!cfg.dateCol && form.period.value !== 'all',
         top: !noChart && !['kpi', 'gauge', 'pivot'].includes(t),
         sort: !noChart && !['kpi', 'gauge'].includes(t),
-        color: !noChart && !['table', 'pivot', 'gauge'].includes(t),
+        color: (!noChart && !['table', 'pivot', 'gauge'].includes(t)) || t === 'button',
         labels: !noChart && !['kpi', 'gauge', 'table', 'pivot'].includes(t)
       };
       form.querySelectorAll('[data-show]').forEach(f => (f.hidden = !show[f.dataset.show]));
       form.querySelector('[data-show="dim"] > span').textContent = t === 'pivot' ? 'Linhas' : 'Analisar por';
+      form.querySelector('input[name=wtitle]').closest('.field').hidden = t === 'button';
+      // ações do botão: mostra só o que cada ação precisa
+      form.querySelectorAll('[data-act-row]').forEach(row => {
+        const ty = row.querySelector('select').value;
+        row.querySelector('.act-f').hidden = !(ty === 'clearField' || ty === 'select');
+        row.querySelector('.act-v').hidden = ty !== 'select';
+        row.querySelector('.act-s').hidden = ty !== 'sheet';
+        row.querySelector('.act-u').hidden = ty !== 'url';
+      });
+      form.querySelectorAll('[data-cf-row]').forEach(row => {
+        const op = row.querySelector('select').value;
+        row.querySelector('.cf-v2').hidden = op !== 'between';
+        row.querySelector('.cf-and').hidden = op !== 'between';
+        row.querySelector('.cf-dot').style.background = row.querySelector('select[name^=cf_color]').value;
+      });
       const preview = {
         type: t, dim: form.dim.value, grain: form.grain.value, measure: form.measure.value,
         agg: aggFor(form.measure.value, form.agg.value)
@@ -1521,6 +1688,34 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
       if (x.name === 'dim' && cols.find(c => c.name === x.value)?.type === 'date') { form.sort.value = 'label'; form.top.value = '0'; }
       refresh();
     }));
+    // ----- texto e imagem: escolher imagem (reduzida para caber no app) -----
+    form.querySelector('#img-choose')?.addEventListener('click', () => {
+      const inp = document.createElement('input');
+      inp.type = 'file'; inp.accept = 'image/*';
+      inp.addEventListener('change', async () => {
+        const f = inp.files[0]; if (!f) return;
+        try {
+          const img = await createImageBitmap(f);
+          const k = Math.min(1, 900 / Math.max(img.width, img.height));
+          const cv = document.createElement('canvas'); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+          cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+          let url = /png|gif|svg/.test(f.type) ? cv.toDataURL('image/png') : '';   // logos com fundo transparente
+          if (!url || url.length > 250000) {
+            const c2 = document.createElement('canvas'); c2.width = cv.width; c2.height = cv.height;
+            const g2 = c2.getContext('2d'); g2.fillStyle = '#fff'; g2.fillRect(0, 0, c2.width, c2.height); g2.drawImage(cv, 0, 0);
+            url = c2.toDataURL('image/jpeg', 0.82);
+          }
+          form.img.value = url;
+          const pv = form.querySelector('#img-prev'); pv.style.backgroundImage = `url('${url}')`; pv.textContent = '';
+        } catch (e) { console.error(e); alert('Não foi possível usar essa imagem.'); }
+      });
+      inp.click();
+    });
+    form.querySelector('#img-clear')?.addEventListener('click', () => {
+      form.img.value = '';
+      const pv = form.querySelector('#img-prev'); pv.style.backgroundImage = ''; pv.textContent = 'sem imagem';
+    });
+
     // ----- tabela de dados: escolher e ordenar campos -----
     const dtTable = () => model.byId[form.wtable ? form.wtable.value : PID] || model.primary;
     // painel de filtro: qualquer campo do app (+ Ano/Mês da data principal)
