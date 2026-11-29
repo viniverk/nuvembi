@@ -1,14 +1,14 @@
 // =============================================================
 //  NuvemBI — aplicação principal (telas e navegação)
 // =============================================================
-import { firebaseConfig, APP_NAME, MAX_ROWS } from './firebase-config.js?v=39';
-import { createStore, ROLES } from './store.js?v=39';
-import { readFile, normalizeRows } from './parser.js?v=39';
-import { mountDashboard, suggestConfig } from './dashboard.js?v=39';
-import { buildModel } from './model.js?v=39';
-import { summarize, ingest, SUM_GRAINS, COUNT_FIELD } from './summarize.js?v=39';
-import { ColTable } from './coltable.js?v=39';
-import { runScript, defaultScript, FUNCTION_NAMES, FUNCTION_HELP, highlightScript } from './script.js?v=39';
+import { firebaseConfig, APP_NAME, MAX_ROWS } from './firebase-config.js?v=40';
+import { createStore, ROLES } from './store.js?v=40';
+import { readFile, normalizeRows } from './parser.js?v=40';
+import { mountDashboard, suggestConfig } from './dashboard.js?v=40';
+import { buildModel } from './model.js?v=40';
+import { summarize, ingest, SUM_GRAINS, COUNT_FIELD } from './summarize.js?v=40';
+import { ColTable } from './coltable.js?v=40';
+import { runScript, defaultScript, FUNCTION_NAMES, FUNCTION_HELP, highlightScript } from './script.js?v=40';
 
 const $app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

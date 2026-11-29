@@ -5,9 +5,9 @@
 //  Datas podem ser agrupadas por mês ou ano; dá para importar só
 //  a partir de uma data.
 // =============================================================
-import { parseQVD } from './qvd.js?v=39';
-import { normalizeValue } from './parser.js?v=39';
-import { ColTable } from './coltable.js?v=39';
+import { parseQVD } from './qvd.js?v=40';
+import { normalizeValue } from './parser.js?v=40';
+import { ColTable } from './coltable.js?v=40';
 
 // percorre todas as linhas do arquivo (QVD em fluxo, sem carregar tudo; Excel/CSV da memória)
 function eachRow(sheet, visit) {

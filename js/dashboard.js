@@ -6,10 +6,10 @@
 //    para redimensionar
 // =============================================================
 
-import { isCodeName, toNumber } from './parser.js?v=39';
-import { compile, formatValue, FORMATS, FUNCTIONS_HELP } from './formula.js?v=39';
-import { buildModel } from './model.js?v=39';
-import { ColTable } from './coltable.js?v=39';
+import { isCodeName, toNumber } from './parser.js?v=40';
+import { compile, formatValue, FORMATS, FUNCTIONS_HELP } from './formula.js?v=40';
+import { buildModel } from './model.js?v=40';
+import { ColTable } from './coltable.js?v=40';
 
 const PALETTE = ['#2563eb', '#0d9488', '#f59e0b', '#db2777', '#7c3aed', '#16a34a', '#ea580c', '#0891b2', '#64748b'];
 const AGG = { sum: 'Soma', avg: 'Média', max: 'Máximo', min: 'Mínimo', count: 'Contagem', countd: 'Contagem distinta' };
@@ -186,7 +186,8 @@ function dateLabel(k, grain) {
 
 // ---------- itens mestres ----------
 let MASTERS = [], COLUMNS = [];
-const masterOf = w => (w.measure || '').startsWith('m:') ? MASTERS.find(m => m.id === w.measure.slice(2)) || { missing: true, name: '(item mestre excluído)', expr: '' } : null;
+const masterOf = w => (w.measure || '').startsWith('m:') ? MASTERS.find(m => m.id === w.measure.slice(2)) || { missing: true, name: '(item mestre excluído)', expr: '' }
+  : (w.measure || '').startsWith('x:') ? { inline: true, name: w.measure.slice(2), expr: w.measure.slice(2) } : null;
 const compiledOf = m => m.missing ? { error: 'excluído' } : compile(m.expr, COLUMNS);
 const fmtOf = w => (w.format && w.format !== 'auto') ? w.format : (masterOf(w)?.format || 'number');
 const fv = (w, v, short) => formatValue(v, fmtOf(w), short);
@@ -616,6 +617,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
     const dateless = { filters: Object.fromEntries(Object.entries(cfg.filters).filter(([k]) => k !== '__year' && k !== '__month')) };
     const ctx = { state, stateNoDate: model.select(dateless.filters, cfg.dateCol) };
     if (fsId) markFs();   // tela cheia continua no mesmo gráfico depois de redesenhar
+    lastCtx = ctx;
     cfg.widgets.forEach(w => fillWidget(w, rows, ctx));
     if (editing) cfg.widgets.forEach(w => decorateForEdit(w));
     bindEvents();
@@ -624,7 +626,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
   }
 
   // =================== editar arrastando campos (painel "Campos") ===================
-  let fieldsPanelOpen = true, fieldsQ = '';
+  let fieldsPanelOpen = true, fieldsQ = '', lastCtx = null;
   const fieldsClosed = new Set();
   const DRAG_TYPE = 'application/x-nuvem-field';
   const fieldType = id => id.startsWith('m:') ? 'master' : (cols.find(c => c.name === id)?.type || 'text');
@@ -1224,8 +1226,116 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
     if (!tt) return { error: 'campos de tabelas sem ligação' };
     return { text: formatValue(c.bind(tt.t)(ctx.state[tt.id]), fmt) };
   }
+  // confere a fórmula e calcula com as seleções atuais
+  function formulaCheck(expr, fmt = 'auto') {
+    let c = compile((expr || '').trim(), cols);
+    const mt = !c.error && model.measureTable(c.fields, null);
+    if (!c.error && !mt) c = { error: 'A fórmula mistura campos de tabelas diferentes. Use campos de uma tabela só.' };
+    if (c.error) return { error: c.error };
+    const st = lastCtx?.state || model.select(cfg.filters, cfg.dateCol);
+    return { ok: true, table: mt.name, text: formatValue(c.bind(mt.t)(st[mt.id]), fmt) };
+  }
+
+  // ---------- sugestões ao digitar fórmulas (campos, funções, itens mestres) ----------
+  const FN_SUGG = [
+    ['Sum(', 'Sum', 'Soma'], ['Avg(', 'Avg', 'Média'], ['Count(', 'Count', 'Quantidade de linhas preenchidas'],
+    ['Count(Distinct ', 'Count(Distinct …)', 'Quantidade de valores diferentes'], ['Min(', 'Min', 'Menor valor'], ['Max(', 'Max', 'Maior valor'],
+    ['Soma(', 'Soma', 'Soma (igual a Sum)'], ['Média(', 'Média', 'Média (igual a Avg)'], ['Contar(', 'Contar', 'Quantidade (igual a Count)']
+  ];
+  const fold = x => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  // posição do cursor (em px) dentro de um textarea: copia o texto para um div invisível igual
+  function caretXY(ta) {
+    const cs = getComputedStyle(ta), d = document.createElement('div');
+    for (const k of ['boxSizing', 'width', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderLeftWidth', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'tabSize']) d.style[k] = cs[k];
+    Object.assign(d.style, { position: 'absolute', visibility: 'hidden', whiteSpace: 'pre-wrap', overflowWrap: 'break-word', top: 0, left: '-9999px' });
+    d.textContent = ta.value.slice(0, ta.selectionStart);
+    const sp = document.createElement('span'); sp.textContent = '\u200b'; d.append(sp);
+    document.body.append(d);
+    const r = ta.getBoundingClientRect();
+    const out = { x: r.left + sp.offsetLeft - ta.scrollLeft, y: r.top + sp.offsetTop - ta.scrollTop + sp.offsetHeight };
+    d.remove();
+    return out;
+  }
+  // mode 'formula': o campo inteiro é fórmula; 'text': só sugere dentro de {= … }, em linha que começa com = ou depois de {
+  function attachAssist(ta, mode, onChange) {
+    let box = null, items = [], sel = 0, ctxNow = null;
+    const close = () => { box?.remove(); box = null; };
+    const context = () => {
+      const pos = ta.selectionStart;
+      if (pos !== ta.selectionEnd) return null;
+      const before = ta.value.slice(0, pos);
+      let inFormula = mode === 'formula', inMaster = false;
+      if (mode === 'text') {
+        const line = before.slice(before.lastIndexOf('\n') + 1);
+        const open = before.lastIndexOf('{'), shut = before.lastIndexOf('}');
+        if (open > shut) { if (before[open + 1] === '=') inFormula = true; else inMaster = true; }
+        else if (/^\s*=/.test(line)) inFormula = true;
+      }
+      if (inMaster) {
+        const tok = before.slice(before.lastIndexOf('{') + 1);
+        return { kind: 'master', tok, start: pos - tok.length };
+      }
+      if (!inFormula) return null;
+      const br = before.match(/\[([^\]\[]*)$/);
+      if (br) return { kind: 'field', tok: br[1], start: pos - br[1].length - 1 };
+      const wd = before.match(/[A-Za-zÀ-ÿ_][A-Za-zÀ-ÿ0-9_]*$/);
+      if (wd) return { kind: 'any', tok: wd[0], start: pos - wd[0].length };
+      return { kind: 'any', tok: '', start: pos, empty: true };
+    };
+    const rank = (label, tok) => { const a = fold(label), b = fold(tok); return !b ? 1 : a.startsWith(b) ? 0 : a.includes(b) ? 1 : -1; };
+    const build = (force) => {
+      ctxNow = context();
+      if (!ctxNow || (ctxNow.empty && !force)) return close();
+      const tok = ctxNow.tok;
+      let list = [];
+      if (ctxNow.kind === 'master') list = cfg.masters.map(m => ({ ins: m.name + '}', label: m.name, kind: 'master', desc: m.expr }));
+      else {
+        if (ctxNow.kind === 'any' && !ctxNow.empty) list.push(...FN_SUGG.map(([ins, label, desc]) => ({ ins, label, kind: 'fn', desc })));
+        list.push(...cols.filter(c => !c.name.startsWith('__')).map(c => ({ ins: `[${c.name}]`, label: c.name, kind: c.type, desc: model.multi ? (model.tables.filter(t => t.columns.some(x => x.name === c.name)).map(t => t.name).join(', ')) : '' })));
+      }
+      list = list.map(x => ({ ...x, r: rank(x.label, tok) })).filter(x => x.r >= 0)
+        .sort((a, b) => a.r - b.r || (a.kind === 'fn' ? -1 : 0) - (b.kind === 'fn' ? -1 : 0)).slice(0, 9);
+      if (!list.length || (list.length === 1 && fold(list[0].label) === fold(tok) && ctxNow.kind !== 'field')) return close();
+      items = list; sel = 0;
+      if (!box) { box = document.createElement('div'); box.className = 'fx-assist card'; document.body.append(box); }
+      box.innerHTML = items.map((x, i) => `<div class="fx-it ${i === sel ? 'on' : ''}" data-i="${i}">
+        <i class="fld-t ${x.kind === 'fn' ? 'master' : x.kind}">${x.kind === 'fn' ? 'ƒ' : x.kind === 'master' ? '★' : x.kind === 'number' ? '#' : x.kind === 'date' ? '◷' : 'Aa'}</i>
+        <span>${esc(x.label)}</span>${x.desc ? `<small>${esc(x.desc)}</small>` : ''}</div>`).join('')
+        + '<div class="fx-foot">↑↓ escolher · Enter ou Tab inserir · Esc fechar</div>';
+      box.querySelectorAll('.fx-it').forEach(el => el.addEventListener('mousedown', e => { e.preventDefault(); pick(+el.dataset.i); }));
+      const p = caretXY(ta);
+      box.style.left = Math.min(p.x, window.innerWidth - box.offsetWidth - 8) + 'px';
+      box.style.top = (p.y + box.offsetHeight + 8 > window.innerHeight ? p.y - box.offsetHeight - 22 : p.y + 4) + 'px';
+    };
+    const paint = () => box?.querySelectorAll('.fx-it').forEach((el, i) => el.classList.toggle('on', i === sel));
+    const pick = i => {
+      const x = items[i]; if (!x || !ctxNow) return;
+      const pos = ta.selectionStart;
+      let after = ta.value.slice(pos);
+      if (x.ins.endsWith(']') && after.startsWith(']')) after = after.slice(1);   // não duplica o ]
+      if (x.ins.endsWith('}') && after.startsWith('}')) after = after.slice(1);
+      ta.value = ta.value.slice(0, ctxNow.start) + x.ins + after;
+      ta.selectionStart = ta.selectionEnd = ctxNow.start + x.ins.length;
+      close(); ta.focus(); onChange?.();
+      if (x.kind === 'fn') build(true);   // depois de Sum( já mostra os campos
+    };
+    ta.setAttribute('autocomplete', 'off');
+    ta.addEventListener('input', () => build(false));
+    ta.addEventListener('click', close);
+    ta.addEventListener('blur', () => setTimeout(close, 120));
+    ta.addEventListener('keydown', e => {
+      if (e.key === ' ' && e.ctrlKey) { e.preventDefault(); build(true); return; }
+      if (!box) return;
+      if (e.key === 'ArrowDown') { e.preventDefault(); sel = (sel + 1) % items.length; paint(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); sel = (sel - 1 + items.length) % items.length; paint(); }
+      else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pick(sel); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    });
+  }
+
   function renderRich(src, ctx) {
-    let h = esc(src || '');
+    src = (src || '').split('\n').map(l => /^\s*=/.test(l) && !/^\s*==/.test(l) ? `{${l.trim()}}` : l).join('\n');
+    let h = esc(src);
     // valores dinâmicos
     h = h.replace(/\{=([^}]+)\}/g, (all, ex) => {
       const r = evalExpr(ex.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"), ctx);
@@ -1704,11 +1814,15 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
           <optgroup label="Campos">
           ${opt('__count', 'Quantidade de linhas', base.measure === '__count')}
           ${numCols.map(c => opt(c.name, c.name + tableHint(c), c.name === base.measure)).join('')}</optgroup>
-          ${textMeasures.length ? `<optgroup label="Contar valores (texto e datas)">${textMeasures.map(c => opt(c.name, c.name + tableHint(c), c.name === base.measure)).join('')}</optgroup>` : ''}</select></label>
+          ${textMeasures.length ? `<optgroup label="Contar valores (texto e datas)">${textMeasures.map(c => opt(c.name, c.name + tableHint(c), c.name === base.measure)).join('')}</optgroup>` : ''}
+          <optgroup label="Fórmula">${opt('__expr', 'ƒx Escrever fórmula…', (base.measure || '').startsWith('x:'))}</optgroup></select></label>
+        <div class="field wide" data-show="wexpr"><span>Fórmula <small class="muted">(digite e escolha campos e funções na lista)</small></span>
+          <textarea name="wexpr" rows="2" spellcheck="false" placeholder="Ex.: Sum([Valor_Total]) / Count(Distinct [Nota])">${esc((base.measure || '').startsWith('x:') ? base.measure.slice(2) : '')}</textarea>
+          <div class="expr-status" data-wexpr-status></div></div>
         ${model.multi ? `<label class="field" data-show="table"><span>Tabela</span><select name="wtable">${model.tables.map(t => opt(t.id, t.name, t.id === (base.table || PID))).join('')}</select></label>` : ''}
         <div class="field wide" data-show="text"><span>Texto</span>
           <textarea name="txt" rows="6" placeholder="# Título&#10;Faturamento atual: **{=Sum([Valor_Total]) | moeda}**&#10;- item de lista">${esc(base.text || '')}</textarea>
-          <small class="muted"># título · ## subtítulo · **negrito** · *itálico* · - lista · [texto](https://link) · <code>{=Sum([Campo])}</code> valor com as seleções atuais (formatos: <code>| moeda</code>, <code>| %</code>, <code>| inteiro</code>) · <code>{Nome do item mestre}</code></small></div>
+          <small class="muted"># título · ## subtítulo · **negrito** · *itálico* · - lista · [texto](https://link) · <code>=Count([Campo])</code> numa linha ou <code>{=Sum([Campo])}</code> no meio do texto = valor com as seleções atuais (formatos: <code>| moeda</code>, <code>| %</code>, <code>| inteiro</code>) · <code>{Nome do item mestre}</code></small></div>
         <label class="field" data-show="text"><span>Alinhamento</span><select name="align">${opt('left', 'Esquerda', (base.align || 'left') === 'left')}${opt('center', 'Centro', base.align === 'center')}${opt('right', 'Direita', base.align === 'right')}</select></label>
         <label class="field" data-show="text"><span>Tamanho do texto</span><select name="size">${opt('s', 'Pequeno', base.size === 's')}${opt('m', 'Normal', !base.size || base.size === 'm')}${opt('l', 'Grande', base.size === 'l')}${opt('xl', 'Muito grande', base.size === 'xl')}</select></label>
         <div class="field wide" data-show="text"><span>Imagem <small class="muted">(logo, foto, banner)</small></span>
@@ -1777,12 +1891,14 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
         <label><input type="radio" name="color" value="${i}" ${i === (base.color || 0) ? 'checked' : ''}><i style="background:${c}"></i></label>`).join('')}</div></div>`;
 
     const isTextField = m => !!m && m !== '__count' && !m.startsWith('m:') && cols.some(c => c.name === m && c.type !== 'number');
+    const measureFromForm = f => f.measure.value !== '__expr' ? f.measure.value : (f.wexpr.value.trim() ? 'x:' + f.wexpr.value.trim().replace(/\s*\n\s*/g, ' ') : '__count');
     const aggFor = (m, a) => m === '__count' ? 'count' : isTextField(m) && !['count', 'countd'].includes(a) ? 'countd' : a;
     const modal = openModal(isNew ? 'Adicionar gráfico' : 'Editar gráfico', body, isNew ? 'Adicionar' : 'Aplicar', form => {
       const t = form.type.value;
+      if (form.measure.value === '__expr' && !['datatable', 'filterpane', 'text', 'button'].includes(t) && !checkWexpr()) { form.wexpr.focus(); return false; }
       const w = {
         ...base, type: t, title: form.wtitle.value.trim(), dim: form.dim.value || null, grain: form.grain.value,
-        measure: form.measure.value, agg: aggFor(form.measure.value, form.agg.value),
+        measure: measureFromForm(form), agg: aggFor(form.measure.value, form.agg.value),
         top: +form.top.value, sort: form.sort.value, color: +(form.color.value || 0), labels: form.labels.value,
         format: form.format.value, period: form.period.value, compare: form.period.value === 'all' ? 'none' : form.compare.value,
         table: form.wtable ? form.wtable.value : PID,
@@ -1833,6 +1949,18 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
 
     const form = modal.querySelector('form');
     form.classList.add('modal-edit');   // janela de edição de gráfico: mais larga e compacta
+    const wexStatus = form.querySelector('[data-wexpr-status]');
+    const checkWexpr = () => {
+      const v = form.wexpr.value.trim();
+      const r = v ? formulaCheck(v, form.format.value) : { error: 'Escreva a fórmula, por exemplo Sum([Valor]).' };
+      wexStatus.className = 'expr-status ' + (r.error ? 'bad' : 'ok');
+      wexStatus.textContent = r.error ? '⚠ ' + r.error : `✓ Fórmula válida${model.multi ? ` (tabela ${r.table})` : ''} — com as seleções atuais dá ${r.text}`;
+      return !r.error;
+    };
+    attachAssist(form.wexpr, 'formula', () => { checkWexpr(); refresh(); });
+    form.wexpr.addEventListener('input', () => { checkWexpr(); refresh(); });
+    attachAssist(form.txt, 'text');
+    checkWexpr();
     const refresh = () => {
       const t = form.type.value;
       // campo de texto como medida: só contagem ou contagem distinta
@@ -1849,7 +1977,8 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
         targetValue: (t === 'kpi' || t === 'gauge') && form.target.value === '__value',
         grain: !['kpi', 'gauge', 'datatable', 'filterpane'].includes(t) && (dimCol?.type === 'date' || (t === 'pivot' && (isDateF(form.dim2.value) || isDateF(form.pcol.value)))),
         measure: !noChart,
-        agg: !noChart && form.measure.value !== '__count' && !form.measure.value.startsWith('m:'),
+        agg: !noChart && form.measure.value !== '__count' && form.measure.value !== '__expr' && !form.measure.value.startsWith('m:'),
+        wexpr: !noChart && form.measure.value === '__expr',
         format: !noChart,
         table: false,
         fields: t === 'datatable' || t === 'filterpane',
@@ -1886,7 +2015,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
         row.querySelector('.cf-dot').style.background = row.querySelector('select[name^=cf_color]').value;
       });
       const preview = {
-        type: t, dim: form.dim.value, grain: form.grain.value, measure: form.measure.value,
+        type: t, dim: form.dim.value, grain: form.grain.value, measure: measureFromForm(form),
         agg: aggFor(form.measure.value, form.agg.value)
       };
       form.wtitle.placeholder = autoTitle(preview, ds);
@@ -2089,6 +2218,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
     form.mexpr.addEventListener('input', check);
     form.mname.addEventListener('input', check);
     form.mformat.addEventListener('change', check);
+    attachAssist(form.mexpr, 'formula', check);
     check();
   }
 
