@@ -6,10 +6,10 @@
 //    para redimensionar
 // =============================================================
 
-import { isCodeName, toNumber } from './parser.js?v=38';
-import { compile, formatValue, FORMATS, FUNCTIONS_HELP } from './formula.js?v=38';
-import { buildModel } from './model.js?v=38';
-import { ColTable } from './coltable.js?v=38';
+import { isCodeName, toNumber } from './parser.js?v=39';
+import { compile, formatValue, FORMATS, FUNCTIONS_HELP } from './formula.js?v=39';
+import { buildModel } from './model.js?v=39';
+import { ColTable } from './coltable.js?v=39';
 
 const PALETTE = ['#2563eb', '#0d9488', '#f59e0b', '#db2777', '#7c3aed', '#16a34a', '#ea580c', '#0891b2', '#64748b'];
 const AGG = { sum: 'Soma', avg: 'Média', max: 'Máximo', min: 'Mínimo', count: 'Contagem', countd: 'Contagem distinta' };
@@ -44,6 +44,8 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const uid = () => 'w' + Math.random().toString(36).slice(2, 9);
 const clone = o => JSON.parse(JSON.stringify(o));
+// o painel de campos do modo edição some ao sair da página
+window.addEventListener('hashchange', () => { document.getElementById('fields-dock')?.remove(); document.querySelector('.layout')?.classList.remove('fields-on'); });
 
 // ---------------- rótulos de valores (plugin próprio do Chart.js) ----------------
 const LABELS = { none: 'Não mostrar', value: 'Valor', percent: 'Percentual', both: 'Valor e %' };
@@ -615,8 +617,179 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
     const ctx = { state, stateNoDate: model.select(dateless.filters, cfg.dateCol) };
     if (fsId) markFs();   // tela cheia continua no mesmo gráfico depois de redesenhar
     cfg.widgets.forEach(w => fillWidget(w, rows, ctx));
+    if (editing) cfg.widgets.forEach(w => decorateForEdit(w));
     bindEvents();
     bindViewTools();
+    mountFieldsPanel();
+  }
+
+  // =================== editar arrastando campos (painel "Campos") ===================
+  let fieldsPanelOpen = true, fieldsQ = '';
+  const fieldsClosed = new Set();
+  const DRAG_TYPE = 'application/x-nuvem-field';
+  const fieldType = id => id.startsWith('m:') ? 'master' : (cols.find(c => c.name === id)?.type || 'text');
+  const fieldName = id => id.startsWith('m:') ? (cfg.masters.find(m => 'm:' + m.id === id)?.name || 'item mestre') : fieldLabel(id);
+  const fieldItem = (id, label, type, key) => `<div class="fld" draggable="true" data-fld="${esc(id)}" title="Arraste para uma tabela ou gráfico">
+      <i class="fld-t ${type}">${type === 'number' ? '#' : type === 'date' ? '◷' : type === 'master' ? 'ƒ' : 'Aa'}</i>
+      <span>${key ? '🔑 ' : ''}${esc(label)}</span><button type="button" data-fldadd="${esc(id)}" title="Adicionar a…">+</button></div>`;
+  function mountFieldsPanel() {
+    const layoutEl = document.querySelector('.layout');
+    const show = editing && !!layoutEl;
+    layoutEl?.classList.toggle('fields-on', show && fieldsPanelOpen);
+    let dock = document.getElementById('fields-dock');
+    if (!show) { dock?.remove(); return; }
+    if (!dock) { dock = document.createElement('div'); dock.id = 'fields-dock'; document.body.append(dock); }
+    if (!fieldsPanelOpen) {
+      dock.innerHTML = '<button type="button" class="fields-tab" data-fp="open" title="Mostrar o painel de campos">⊞ Campos</button>';
+      dock.querySelector('[data-fp=open]').addEventListener('click', () => { fieldsPanelOpen = true; draw(); });
+      return;
+    }
+    const q = fieldsQ.trim().toLowerCase();
+    const groups = model.tables.map(t => ({ t, f: t.columns.filter(c => !q || c.name.toLowerCase().includes(q)) })).filter(g => g.f.length);
+    const masters = cfg.masters.filter(m => !q || m.name.toLowerCase().includes(q));
+    dock.innerHTML = `<aside class="fields-panel">
+      <div class="fields-top"><strong>Campos</strong><button type="button" data-fp="close" title="Esconder o painel">«</button></div>
+      <input class="fields-q" placeholder="Buscar campo…" value="${esc(fieldsQ)}">
+      <p class="fields-hint">Arraste um campo para uma tabela ou gráfico, ou clique em <b>+</b>.</p>
+      <div class="fields-list">
+        ${masters.length ? `<details ${fieldsClosed.has('__m') && !q ? '' : 'open'} data-grp="__m"><summary>ƒ Itens mestres <small>${masters.length}</small></summary>${masters.map(m => fieldItem('m:' + m.id, m.name, 'master')).join('')}</details>` : ''}
+        ${groups.map(g => `<details ${fieldsClosed.has(g.t.id) && !q ? '' : 'open'} data-grp="${esc(g.t.id)}"><summary>${esc(g.t.name)} <small>${g.f.length}</small></summary>${g.f.map(c => fieldItem(c.name, c.name, c.type, model.multi && model.keys.includes(c.name))).join('')}</details>`).join('')}
+        ${!groups.length && !masters.length ? '<p class="muted small">Nenhum campo encontrado.</p>' : ''}
+      </div></aside>`;
+    dock.querySelector('[data-fp=close]').addEventListener('click', () => { fieldsPanelOpen = false; draw(); });
+    const qi = dock.querySelector('.fields-q');
+    qi.addEventListener('input', () => { fieldsQ = qi.value; const pos = qi.selectionStart; mountFieldsPanel(); const n = document.querySelector('#fields-dock .fields-q'); n.focus(); n.setSelectionRange(pos, pos); });
+    dock.querySelectorAll('details[data-grp]').forEach(d => d.addEventListener('toggle', () => { if (d.open) fieldsClosed.delete(d.dataset.grp); else fieldsClosed.add(d.dataset.grp); }));
+    dock.querySelectorAll('.fld').forEach(f => {
+      f.addEventListener('dragstart', e => { e.dataTransfer.setData(DRAG_TYPE, f.dataset.fld); e.dataTransfer.setData('text/plain', f.dataset.fld); e.dataTransfer.effectAllowed = 'copy'; document.body.classList.add('dragging-field'); });
+      f.addEventListener('dragend', () => { document.body.classList.remove('dragging-field'); el.querySelectorAll('.drop-on').forEach(x => x.classList.remove('drop-on')); });
+    });
+    dock.querySelectorAll('[data-fldadd]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); addMenu(b, b.dataset.fldadd); }));
+  }
+
+  // onde um campo pode entrar em cada tipo de objeto
+  const SLOT_LABEL = { add: 'Adicionar', dim: 'Dimensão (analisar por)', dim2: 'Sub-linhas', pcol: 'Colunas', measure: 'Medida (valor)' };
+  function slotsFor(w, id) {
+    const isM = id.startsWith('m:');
+    if (w.type === 'datatable' || w.type === 'filterpane') return isM ? [] : ['add'];
+    if (w.type === 'pivot') return isM ? ['measure'] : ['dim', 'dim2', 'pcol', 'measure'];
+    if (w.type === 'kpi' || w.type === 'gauge') return ['measure'];
+    if (['bar', 'hbar', 'line', 'area', 'pie', 'doughnut', 'table'].includes(w.type)) return isM ? ['measure'] : ['dim', 'measure'];
+    return [];
+  }
+  function addFieldTo(w, id, slot, beforeCol) {
+    if (slot === 'add') {
+      const base = Array.isArray(w.fields) && w.fields.length ? [...w.fields]
+        : w.type === 'datatable' ? (model.byId[w.table] || model.primary).columns.map(c => c.name) : [];
+      const list = base.filter(n => n !== id);
+      const at = beforeCol ? list.indexOf(beforeCol) : -1;
+      if (at >= 0) list.splice(at, 0, id); else list.push(id);
+      w.fields = list;
+    } else if (slot === 'measure') {
+      w.measure = id;
+      w.agg = id.startsWith('m:') ? w.agg : fieldType(id) === 'number' ? (['sum', 'avg', 'min', 'max'].includes(w.agg) ? w.agg : 'sum') : 'countd';
+    } else {
+      w[slot] = id;
+      if (slot === 'dim' && fieldType(id) === 'date') { w.grain = w.grain || 'month'; if (w.type !== 'pivot') { w.sort = 'label'; w.top = 0; } }
+    }
+    markDirty(); draw();
+  }
+  // menu pequeno: onde colocar o campo (ao soltar num gráfico, ou pelo +)
+  function slotMenu(x, y, w, id) {
+    const slots = slotsFor(w, id);
+    if (!slots.length) return;
+    if (slots.length === 1) { addFieldTo(w, id, slots[0]); return; }
+    popMenu(x, y, `<div class="pm-title">${esc(fieldName(id))} →</div>` + slots.map(sl => `<button data-sl="${sl}">${SLOT_LABEL[sl]}</button>`).join(''),
+      m => m.querySelectorAll('[data-sl]').forEach(b => b.addEventListener('click', () => { m.remove(); addFieldTo(w, id, b.dataset.sl); })));
+  }
+  function addMenu(anchor, id) {
+    const targets = cfg.widgets.filter(w => slotsFor(w, id).length);
+    const r = anchor.getBoundingClientRect();
+    if (!targets.length) { popMenu(r.right + 6, r.top, '<div class="pm-title">Nenhum objeto desta pasta aceita este campo.</div><div class="muted small" style="padding:0 .6rem .5rem">Adicione uma tabela ou gráfico primeiro.</div>'); return; }
+    popMenu(r.right + 6, r.top, `<div class="pm-title">Adicionar ${esc(fieldName(id))} em:</div>` + targets.map(w => `<button data-wid="${esc(w.id)}"><span class="ti">${TYPES[w.type]?.icon || ''}</span> ${esc(w.title || autoTitle(w, ds) || TYPES[w.type]?.label)}</button>`).join(''),
+      m => m.querySelectorAll('[data-wid]').forEach(b => b.addEventListener('click', () => {
+        const rr = b.getBoundingClientRect(); m.remove();
+        slotMenu(rr.right + 4, rr.top, cfg.widgets.find(x => x.id === b.dataset.wid), id);
+      })));
+  }
+  function popMenu(x, y, html, bind) {
+    document.querySelector('.pop-menu')?.remove();
+    const m = document.createElement('div');
+    m.className = 'pop-menu card';
+    m.innerHTML = html;
+    document.body.append(m);
+    m.style.left = Math.min(x, window.innerWidth - m.offsetWidth - 8) + 'px';
+    m.style.top = Math.min(y, window.innerHeight - m.offsetHeight - 8) + 'px';
+    const out = e => { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('mousedown', out, true); } };
+    setTimeout(() => document.addEventListener('mousedown', out, true), 0);
+    bind?.(m);
+    return m;
+  }
+
+  // controles dentro do objeto, no modo edição
+  function decorateForEdit(w) {
+    const sec = el.querySelector(`.widget[data-id="${w.id}"]`);
+    if (!sec) return;
+    const body = sec.querySelector('.w-body');
+    // soltar campos no objeto
+    sec.addEventListener('dragover', e => {
+      if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+      sec.classList.add('drop-on');
+      el.querySelectorAll('.pvz.drop-on, th.drop-on').forEach(x => x.classList.remove('drop-on'));
+      e.target.closest('.pvz, th[data-col]')?.classList.add('drop-on');
+    });
+    sec.addEventListener('dragleave', e => { if (!sec.contains(e.relatedTarget)) sec.classList.remove('drop-on'); });
+    sec.addEventListener('drop', e => {
+      const id = e.dataTransfer.getData(DRAG_TYPE);
+      sec.classList.remove('drop-on');
+      if (!id) return;
+      e.preventDefault();
+      const zone = e.target.closest('.pvz');
+      const th = e.target.closest('th[data-col]');
+      if (zone && slotsFor(w, id).includes(zone.dataset.zone)) addFieldTo(w, id, zone.dataset.zone);
+      else if (th && (w.type === 'datatable')) addFieldTo(w, id, 'add', th.dataset.col);
+      else slotMenu(e.clientX, e.clientY, w, id);
+    });
+    if (w.type === 'pivot') {
+      // áreas da tabela dinâmica: solte o campo onde quiser
+      const zone = (k, label, val) => `<span class="pvz ${val ? 'on' : ''}" data-zone="${k}"><b>${label}</b>${val ? `<span>${esc(val)}</span><button type="button" data-zclear="${k}" title="Tirar">×</button>` : '<i>solte um campo aqui</i>'}</span>`;
+      body.insertAdjacentHTML('afterbegin', `<div class="pv-zones">${zone('dim', 'Linhas', w.dim && fieldLabel(w.dim))}${zone('dim2', 'Sub-linhas', w.dim2 && fieldLabel(w.dim2))}${zone('pcol', 'Colunas', w.pcol && fieldLabel(w.pcol))}${zone('measure', 'Valor', measureLabel(w))}</div>`);
+      body.querySelectorAll('[data-zclear]').forEach(b => b.addEventListener('click', () => {
+        const k = b.dataset.zclear;
+        if (k === 'dim') { w.dim = w.dim2 || null; w.dim2 = null; }
+        else if (k === 'measure') { w.measure = '__count'; w.agg = 'count'; }
+        else w[k] = null;
+        markDirty(); draw();
+      }));
+    }
+    if (w.type === 'datatable') {
+      // cabeçalho: × para tirar a coluna, arrastar para mudar a ordem
+      const current = () => Array.isArray(w.fields) && w.fields.length ? [...w.fields] : (model.byId[w.table] || model.primary).columns.map(c => c.name);
+      sec.querySelectorAll('th[data-col]').forEach(th => {
+        th.classList.add('th-edit');
+        th.draggable = true;
+        th.insertAdjacentHTML('beforeend', '<button type="button" class="th-x" title="Tirar esta coluna">×</button>');
+        th.querySelector('.th-x').addEventListener('click', e => {
+          e.stopPropagation();
+          const list = current().filter(n => n !== th.dataset.col);
+          if (!list.length) return;
+          w.fields = list; markDirty(); draw();
+        });
+        th.addEventListener('dragstart', e => { e.dataTransfer.setData('application/x-nuvem-col', th.dataset.col); e.dataTransfer.effectAllowed = 'move'; });
+        th.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('application/x-nuvem-col')) { e.preventDefault(); th.classList.add('drop-on'); } });
+        th.addEventListener('dragleave', () => th.classList.remove('drop-on'));
+        th.addEventListener('drop', e => {
+          const from = e.dataTransfer.getData('application/x-nuvem-col');
+          th.classList.remove('drop-on');
+          if (!from || from === th.dataset.col) return;
+          e.preventDefault(); e.stopPropagation();
+          const list = current().filter(n => n !== from);
+          list.splice(list.indexOf(th.dataset.col), 0, from);
+          w.fields = list; markDirty(); draw();
+        });
+      });
+    }
   }
 
   // ---------- tela cheia e exportar imagem / PDF ----------
@@ -845,7 +1018,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
       const tcols = picked.length ? picked : t.columns;
       const gs = tcols.map(c => t.t.getter(c.name));
       body.innerHTML = `<div class="table-wrap fill"><table>
-        <thead><tr>${tcols.map(c => `<th class="${c.type}">${esc(c.name)}</th>`).join('')}</tr></thead>
+        <thead><tr>${tcols.map(c => `<th class="${c.type}" data-col="${esc(c.name)}">${esc(c.name)}</th>`).join('')}</tr></thead>
         <tbody>${Array.from(tRows.subarray(0, 200), i => `<tr>${tcols.map((c, j) => `<td class="${c.type}">${esc(fmtCell(gs[j](i), c.type))}</td>`).join('')}</tr>`).join('')}</tbody>
       </table></div>${tRows.length > 200 ? `<div class="muted small">Mostrando 200 de ${nf.format(tRows.length)} linhas. Use "Exportar CSV" para ver tudo.</div>` : ''}`;
       return;
@@ -1032,7 +1205,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
     total = rows.length;
     const unlinked = picked.filter((c, k) => !model.has(base.id, c.name) && !model.pathTo(base.id, c.name));
     body.innerHTML = `<div class="table-wrap fill"><table>
-        <thead><tr>${picked.map(c => `<th class="${c.type}" title="${esc(c.tables.map(id => model.byId[id].name).join(', '))}">${esc(c.name)}${model.multi ? `<small class="th-table">${esc(model.byId[c.tables[0]].name)}</small>` : ''}</th>`).join('')}</tr></thead>
+        <thead><tr>${picked.map(c => `<th class="${c.type}" data-col="${esc(c.name)}" title="${esc(c.tables.map(id => model.byId[id].name).join(', '))}">${esc(c.name)}${model.multi ? `<small class="th-table">${esc(model.byId[c.tables[0]].name)}</small>` : ''}</th>`).join('')}</tr></thead>
         <tbody>${out.map(r => `<tr>${r.map((v, k) => `<td class="${picked[k].type}">${v === null || v === undefined ? '<span class="muted">—</span>' : esc(fmtCell(v, picked[k].type))}</td>`).join('')}</tr>`).join('')}</tbody>
       </table></div>
       <div class="muted small">${total > LIMIT || out.length >= LIMIT ? `Mostrando ${LIMIT} linhas de ${nf.format(total)} registros de ${esc(base.name)}.` : `${nf.format(total)} registro(s) de ${esc(base.name)}.`}${multi ? ' Alguns registros têm mais de um valor ligado e aparecem em mais de uma linha.' : ''}${unlinked.length ? ` ⚠ Sem ligação com ${esc(base.name)}: ${esc(unlinked.map(c => c.name).join(', '))}.` : ''}</div>`;
@@ -1123,7 +1296,7 @@ export function mountDashboard(el, ds, data, savedCfg, onSave) {
     const valid = c => (c === '__year' || c === '__month') ? !!cfg.dateCol : !!cols.find(x => x.name === c);
     const fields = (Array.isArray(w.fields) ? w.fields : []).filter(valid);
     if (!fields.length) { body.innerHTML = '<div class="muted center small">Escolha os campos do painel: Editar → ✎ no painel → Campos.</div>'; return; }
-    // sem espaço para as listas abertas: cada campo vira uma linha compacta que abre a lista (como no Qlik)
+    // sem espaço para as listas abertas: cada campo vira uma linha compacta que abre a lista
     const W = body.clientWidth || 300, H = body.clientHeight || 300;
     // disposição escolhida na edição: automática, em linha, em coluna ou grade com N por linha
     const layout = w.fpLayout || 'auto';
